@@ -58,7 +58,20 @@ class ConnectApi extends ChangeNotifier {
   String? startupError;
 
   String? get _access => _session?['accessToken'] as String?;
+  String? get accessToken => _access;
   String? get _refreshToken => _session?['refreshToken'] as String?;
+
+  Uri webSocketUri(String path, {Map<String, String>? query}) {
+    final base = Uri.parse(_client.options.baseUrl);
+    final scheme = base.scheme == 'https' ? 'wss' : 'ws';
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final combinedPath = '${base.path.replaceAll(RegExp(r'/+$'), '')}$normalizedPath';
+    return base.replace(
+      scheme: scheme,
+      path: combinedPath,
+      queryParameters: query == null || query.isEmpty ? null : query,
+    );
+  }
 
   Future<void> _restore() async {
     try {

@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/utils/validators.dart';
+import 'alerts_view.dart';
 import 'data/connect_api.dart';
+import 'group_chat_screen.dart';
+import 'group_invite_sheet.dart';
+import 'ride_history_view.dart';
 import 'ride_loading.dart';
 import 'support_screen.dart';
 import 'weekly_payments.dart';
@@ -95,6 +98,7 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
   bool _loading = true;
   bool _busy = false;
   final _fetchingTabs = <int>{};
+  final _refreshingHistoryDates = <String>{};
   int _historyRequest = 0;
   String get _rider => _api.profile?['id'] as String? ?? '';
   String get _profileName => _api.profile?['name'] as String? ?? 'Account';
@@ -453,7 +457,11 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
   Future<void> _refreshTab(int tab) async {
     if (_busy || _loading || !_fetchingTabs.add(tab)) return;
     final group = _group?['id'];
-    setState(() {});
+    final needsLoadingPlaceholder =
+        (tab == 2 && _rides.isEmpty) || (tab == 3 && _alerts.isEmpty);
+    if (needsLoadingPlaceholder) {
+      setState(() {});
+    }
     try {
       switch (tab) {
         case 0 || 1:
@@ -471,7 +479,11 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
       }
     } finally {
       if (mounted) {
-        setState(() => _fetchingTabs.remove(tab));
+        if (needsLoadingPlaceholder) {
+          setState(() => _fetchingTabs.remove(tab));
+        } else {
+          _fetchingTabs.remove(tab);
+        }
         if (_tab == tab && _group != null && group != _group?['id']) {
           unawaited(_refreshTab(tab));
         }
@@ -816,6 +828,24 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
             ),
           ],
         ),
+        actions: [
+          if (_groupName != null && _group?['id'] is String)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: IconButton(
+                tooltip: 'Group chat & live map',
+                onPressed: _openGroupChat,
+                style: IconButton.styleFrom(
+                  backgroundColor: _cobalt.withValues(alpha: 0.14),
+                  foregroundColor: _skyAccent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.forum_outlined, size: 20),
+              ),
+            ),
+        ],
       ),
       body: openingGroup
           ? Align(
@@ -845,56 +875,64 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                 ),
               ),
             )
-          : Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 600),
-                child: AnimatedSwitcher(
-                  duration: _motion,
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween(
-                        begin: const Offset(0, 0.025),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: RefreshIndicator(
-                    key: ValueKey((_group?['id'], activeTab)),
-                    onRefresh: () =>
-                        _group == null ? _restore() : _refreshTab(activeTab),
-                    child: ListView(
-                      key: PageStorageKey((_group?['id'], activeTab)),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        if (readingTab &&
-                            ((activeTab == 2 && _rides.isEmpty) ||
-                                (activeTab == 3 && _alerts.isEmpty)))
-                          RideLoading(
-                            label: activeTab == 2
-                                ? 'Loading ride history…'
-                                : 'Loading notifications…',
-                          )
-                        else ...[
-                          if (_busy && !MediaQuery.disableAnimationsOf(context))
-                            const LinearProgressIndicator(),
-                          ...switch (activeTab) {
-                            0 => _todayCards(),
-                            1 => _payerCards(),
-                            2 => _history(),
-                            3 => _notifications(),
-                            _ => _groupCards(),
-                          },
-                        ],
-                      ],
+          : Stack(
+              children: [
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: AnimatedSwitcher(
+                      duration: _motion,
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: Tween(
+                            begin: const Offset(0, 0.025),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: child,
+                        ),
+                      ),
+                      child: RefreshIndicator(
+                        key: ValueKey((_group?['id'], activeTab)),
+                        onRefresh: () =>
+                            _group == null ? _restore() : _refreshTab(activeTab),
+                        child: ListView(
+                          key: PageStorageKey((_group?['id'], activeTab)),
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(16),
+                          children: [
+                            if (readingTab &&
+                                ((activeTab == 2 && _rides.isEmpty) ||
+                                    (activeTab == 3 && _alerts.isEmpty)))
+                              RideLoading(
+                                label: activeTab == 2
+                                    ? 'Loading ride history…'
+                                    : 'Loading notifications…',
+                              )
+                            else
+                              ...switch (activeTab) {
+                                0 => _todayCards(),
+                                1 => _payerCards(),
+                                2 => _history(),
+                                3 => _notifications(),
+                                _ => _groupCards(),
+                              },
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+                if (_busy && !MediaQuery.disableAnimationsOf(context))
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: LinearProgressIndicator(minHeight: 2.5),
+                  ),
+              ],
             ),
       bottomNavigationBar: _groupName == null
           ? null
@@ -948,9 +986,10 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     required String label,
     required String action,
     required String? Function(String) validate,
+    String initialValue = '',
   }) {
     final form = GlobalKey<FormState>();
-    var value = '';
+    var value = initialValue;
     return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -959,6 +998,7 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
           key: form,
           autovalidateMode: AutovalidateMode.onUserInteraction,
           child: TextFormField(
+            initialValue: initialValue,
             autofocus: true,
             textCapitalization: TextCapitalization.words,
             decoration: InputDecoration(labelText: label),
@@ -973,14 +1013,90 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
           ),
           FilledButton(
             onPressed: () {
-              if (form.currentState!.validate())
+              if (form.currentState!.validate()) {
                 Navigator.pop(context, value.trim());
+              }
             },
             child: Text(action),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _renameGroup() async {
+    final current = _groupName;
+    if (!_isGroupOwner || current == null) return;
+    final newName = await _groupInput(
+      title: 'Rename group',
+      label: 'Group name',
+      action: 'Save',
+      initialValue: current,
+      validate: (name) => Validators.displayName(name, label: 'Group name'),
+    );
+    if (!mounted || newName == null || newName == current) return;
+    await _run(() async {
+      final updated = await _api.request(
+        'PATCH',
+        _groupPath,
+        data: {'name': newName},
+      );
+      if (!mounted) return;
+      setState(() {
+        _group = updated;
+        _groups = [
+          for (final g in _groups)
+            if (g['id'] == updated['id']) updated else g,
+        ];
+      });
+      _message('Group renamed to $newName.');
+    });
+  }
+
+  Future<void> _removeMember(Json member) async {
+    if (!_isGroupOwner) return;
+    final memberId = member['id'] as String?;
+    final memberName = (member['name'] as String?) ?? 'this member';
+    final groupName = _groupName ?? 'this group';
+    if (memberId == null || member['role'] == 'owner') return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove $memberName?'),
+        content: Text(
+          '$memberName will be removed from $groupName and will need the invite code to rejoin.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFBA303B),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(() async {
+      await _api.request(
+        'DELETE',
+        '$_groupPath/members/${Uri.encodeComponent(memberId)}',
+      );
+      if (!mounted) return;
+      setState(() {
+        _members = [
+          for (final m in _members)
+            if (m['id'] != memberId) m,
+        ];
+      });
+      _message('$memberName removed from group.');
+    });
   }
 
   Future<void> _createGroup() async {
@@ -1030,6 +1146,19 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     });
   }
 
+  Future<void> _openGroupChat() async {
+    final groupId = _group?['id'] as String?;
+    final groupName = _groupName;
+    if (groupId == null || groupName == null) return;
+    await GroupChatScreen.show(
+      context,
+      api: _api,
+      groupId: groupId,
+      groupName: groupName,
+      initialMembers: _members,
+    );
+  }
+
   Future<void> _openGroupMembers() async {
     setState(() => _tab = 4);
     await _loadMembers();
@@ -1043,36 +1172,16 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
       final code = invitation['code'] as String;
       final expiry = DateTime.tryParse(invitation['expiresAt'] as String? ?? '')
           ?.toLocal();
-      await showDialog<void>(
+      final permanent = invitation['permanent'] == true || expiry == null;
+      final groupName =
+          (invitation['groupName'] as String?) ?? _groupName ?? 'FareTurn Group';
+      await showGroupInviteSheet(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Invite a rider'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Share this single-use code with your friend.'),
-              const SizedBox(height: 8),
-              SelectableText(code),
-              if (expiry != null)
-                Text('Expires ${DateFormat('MMM d, h:mm a').format(expiry)}'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: code));
-                if (context.mounted) Navigator.pop(context);
-                if (mounted) _message('Invitation code copied.');
-              },
-              child: const Text('Copy code'),
-            ),
-          ],
-        ),
+        groupName: groupName,
+        code: code,
+        permanent: permanent,
+        expiresAt: expiry,
+        onFeedback: _message,
       );
     });
   }
@@ -1199,6 +1308,21 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                 ],
               ),
             ),
+            if (_isGroupOwner) ...[
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Rename group',
+                onPressed: _busy ? null : _renameGroup,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.08),
+                  foregroundColor: _skyAccent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.edit_outlined, size: 19),
+              ),
+            ],
           ],
         ),
       ),
@@ -1217,43 +1341,22 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
             const SizedBox(height: 14),
             _detailRow(Icons.badge_outlined, 'Group name', name),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                const Icon(Icons.tag, size: 18, color: _navy),
-                const SizedBox(width: 10),
-                const Text(
-                  'Group ID: ',
-                  style: TextStyle(color: _mutedText),
-                ),
-                Expanded(
-                  child: SelectableText(
-                    '${_group?['id'] ?? ''}',
-                    style: const TextStyle(
-                      color: _navy,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Copy Group ID',
-                  icon: const Icon(Icons.copy_rounded, size: 18, color: _navy),
-                  onPressed: () {
-                    final id = '${_group?['id'] ?? ''}';
-                    if (id.isEmpty) return;
-                    Clipboard.setData(ClipboardData(text: id));
-                    _message('Group ID copied.');
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
             _detailRow(
               Icons.schedule_outlined,
               'Time zone',
               '${_group?['timeZone'] ?? ''}',
             ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _openGroupChat,
+                icon: const Icon(Icons.forum_outlined),
+                label: const Text('Chat & live map'),
+              ),
+            ),
             if (_isGroupOwner) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -1263,7 +1366,7 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                 ),
               ),
             ] else ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
@@ -1284,8 +1387,82 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
         _heading('Group members'),
         for (final member in _members)
           _card(
-            Text(
-              '${member['name']}${member['role'] == 'owner' ? ' · Owner' : ''}',
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: member['role'] == 'owner'
+                        ? _cobalt.withValues(alpha: 0.16)
+                        : const Color(0xFF131C30),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: member['role'] == 'owner'
+                          ? _cobalt.withValues(alpha: 0.4)
+                          : _borderColor,
+                    ),
+                  ),
+                  child: Text(
+                    ('${member['name'] ?? ''}').trim().isEmpty
+                        ? '?'
+                        : ('${member['name']}').trim()[0].toUpperCase(),
+                    style: TextStyle(
+                      color: member['role'] == 'owner' ? _skyAccent : _navy,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '${member['name'] ?? 'Rider'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _navy,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (member['role'] == 'owner')
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _cobalt.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      'Owner',
+                      style: TextStyle(
+                        color: _skyAccent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Remove from group',
+                    onPressed: _busy ? null : () => _removeMember(member),
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFF2B1419),
+                      foregroundColor: const Color(0xFFF87171),
+                      minimumSize: const Size(36, 36),
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_remove_outlined, size: 18),
+                  ),
+              ],
             ),
           ),
       ],
@@ -1850,10 +2027,66 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     if (!mounted || picked == null) return;
     setState(() {
       _historyDate = picked;
-      _rides.clear();
       _historyCursor = null;
     });
     await _run(() => _loadHistory());
+  }
+
+  Future<void> _refreshHistoryEntry(RideHistoryEntry entry) async {
+    final id = entry.id;
+    final date = entry.date;
+    final group = _group?['id'];
+    if (id == null || !_refreshingHistoryDates.add(date)) return;
+    setState(() {});
+    try {
+      final detail = await _api.get('/rides/${Uri.encodeComponent(id)}');
+      if (!mounted || group != _group?['id']) return;
+      setState(() => _rides[date] = _Ride(detail));
+    } catch (_) {
+      // Keep the already loaded ride summary visible if background refresh fails.
+    } finally {
+      if (mounted) {
+        setState(() => _refreshingHistoryDates.remove(date));
+      } else {
+        _refreshingHistoryDates.remove(date);
+      }
+    }
+  }
+
+  RideHistoryPayment _mapHistoryPayment(_Payment payment) => switch (payment) {
+    _Payment.pending => RideHistoryPayment.pending,
+    _Payment.checkout => RideHistoryPayment.checkout,
+    _Payment.reported => RideHistoryPayment.reported,
+    _Payment.paid => RideHistoryPayment.paid,
+  };
+
+  RideHistoryEntry _toHistoryEntry(String day, _Ride ride) {
+    final riders = ride.riders.entries.toList()
+      ..sort((a, b) {
+        final statusOrder = a.value.index.compareTo(b.value.index);
+        return statusOrder == 0 ? a.key.compareTo(b.key) : statusOrder;
+      });
+    return RideHistoryEntry(
+      date: day,
+      id: ride.id,
+      isPayer: ride.isPayer,
+      checkedIn: ride.checkedIn,
+      payerName: ride.payer,
+      expected: ride.expected,
+      collected: ride.collected,
+      totalFare: ride.totalFare,
+      riderCount: ride.riders.length,
+      payment: ride.payment == null ? null : _mapHistoryPayment(ride.payment!),
+      riders: [
+        for (final entry in riders)
+          RideHistoryRider(
+            id: entry.key,
+            name: _memberName(ride, entry.key),
+            isPayer: entry.key == _rider,
+            status: _mapHistoryPayment(entry.value),
+          ),
+      ],
+    );
   }
 
   List<Widget> _history() {
@@ -1866,229 +2099,75 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     final dateKey = date == null ? null : DateFormat('yyyy-MM-dd').format(date);
     final visibleDays = dateKey == null
         ? days
-        : days.where((day) => day == dateKey);
+        : days.where((day) => day == dateKey).toList();
+
     return [
-      _heading('Ride history'),
-      Wrap(
-        spacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _selectHistoryDate(days),
-            icon: const Icon(Icons.calendar_month_outlined),
-            label: Text(
-              date == null
-                  ? 'Choose date'
-                  : DateFormat('MMM d, yyyy').format(date),
-            ),
-          ),
-          if (date != null)
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () {
-                      setState(() {
-                        _historyDate = null;
-                        _historyCursor = null;
-                        _rides.clear();
-                      });
-                      _run(() => _loadHistory());
-                    },
-              child: const Text('Show all dates'),
-            ),
-        ],
+      RideHistoryView(
+        entries: [for (final day in visibleDays) _toHistoryEntry(day, _rides[day]!)],
+        today: _today,
+        selectedDate: date,
+        busy: _busy,
+        hasMore: _historyCursor != null,
+        refreshingDates: _refreshingHistoryDates,
+        onPickDate: () => _selectHistoryDate(days),
+        onClearDate: () {
+          setState(() {
+            _historyDate = null;
+            _historyCursor = null;
+          });
+          _run(() => _loadHistory());
+        },
+        onOpenWeeklyPayments: _openWeeklyPayments,
+        onLoadMore: () => _run(() => _loadHistory(more: true)),
+        onExpandEntry: (entry) => unawaited(_refreshHistoryEntry(entry)),
       ),
-      const SizedBox(height: 12),
-      if (visibleDays.isEmpty)
-        _card(
-          Text(
-            date == null
-                ? 'Your rides will appear after you check in.'
-                : 'You have no saved ride on this date.',
-          ),
-        ),
-      OutlinedButton.icon(
-        onPressed: _busy ? null : _openWeeklyPayments,
-        icon: const Icon(Icons.payments_outlined),
-        label: const Text('Weekly payments'),
-      ),
-      for (final day in visibleDays) _historyDay(day, _rides[day]!),
-      if (_historyCursor != null)
-        TextButton(
-          onPressed: _busy ? null : () => _run(() => _loadHistory(more: true)),
-          child: const Text('Load older rides'),
-        ),
     ];
   }
 
-  Widget _historyDay(String date, _Ride ride) {
-    final title = DateFormat('EEE, MMM d, yyyy').format(DateTime.parse(date));
-    final payer = ride.payer;
-    if (!ride.isPayer) {
-      final isDone = ride.payment == _Payment.paid;
-      return _card(
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(
-            title,
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-          subtitle: Text(
-            payer == null
-                ? 'You checked in · Payer not assigned'
-                : 'You checked in · Payee: $payer',
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                isDone ? Icons.check_circle : Icons.cancel_outlined,
-                size: 18,
-                color: isDone
-                    ? const Color(0xFF107447)
-                    : const Color(0xFFBA303B),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                _statusLabel(ride.payment ?? _Payment.pending),
-                style: TextStyle(
-                  color: isDone
-                      ? const Color(0xFF107447)
-                      : const Color(0xFFBA303B),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final outstanding = ride.expected - ride.collected;
-    final riders = ride.riders.entries.toList()
-      ..sort((a, b) {
-        final statusOrder = a.value.index.compareTo(b.value.index);
-        return statusOrder == 0 ? a.key.compareTo(b.key) : statusOrder;
-      });
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        key: PageStorageKey(('ride-history', date, _rider)),
-        onExpansionChanged: (expanded) {
-          final id = ride.id;
-          if (!expanded || id == null) return;
-          _run(() async {
-            final detail = await _api.get('/rides/${Uri.encodeComponent(id)}');
-            if (mounted) setState(() => _rides[date] = _Ride(detail));
-          });
-        },
-        leading: const Icon(Icons.calendar_today_outlined, color: _navy),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-        subtitle: Text(
-          '${ride.riders.length} came · ₹${ride.totalFare} total fare\n'
-          '₹${ride.collected} collected · ₹$outstanding still due',
-        ),
-        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        children: [
-          const Divider(),
-          _heading('Who came and paid'),
-          for (final entry in riders)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              leading: const Icon(Icons.check_circle, color: Color(0xFF107447)),
-              title: Text(_memberName(ride, entry.key)),
-              subtitle: const Text('Came that day'),
-              trailing: Text(
-                entry.key == _rider
-                    ? 'Payer'
-                    : switch (entry.value) {
-                        _Payment.pending => 'Not done · ₹20',
-                        _Payment.checkout => 'Checkout in progress',
-                        _Payment.reported => 'Awaiting confirmation',
-                        _Payment.paid => 'Paid · ₹20',
-                      },
-                style: TextStyle(
-                  color: entry.key == _rider
-                      ? _navy
-                      : entry.value == _Payment.paid
-                      ? const Color(0xFF107447)
-                      : const Color(0xFFBA303B),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
   List<Widget> _notifications() => [
-    Row(
-      children: [
-        Expanded(child: _heading('Notifications')),
-        if (_unread > 0)
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => _run(() async {
-                    await _api.request('POST', '/notifications/read-all');
-                    if (!mounted) return;
-                    setState(() {
-                      _unread = 0;
-                      _alerts = [
-                        for (final alert in _alerts) {...alert, 'read': true},
-                      ];
-                    });
-                    await _loadInbox();
-                  }),
-            child: const Text('Mark all read'),
+    AlertsView(
+      items: [
+        for (final alert in _myAlerts)
+          AlertItem(
+            id: alert['id'] as String,
+            type: (alert['type'] as String?) ?? '',
+            message: alert['message'] as String,
+            createdAt: DateTime.parse(alert['createdAt'] as String),
+            read: alert['read'] == true,
           ),
       ],
+      unreadCount: _unread,
+      busy: _busy,
+      hasMore: _alertCursor != null,
+      onMarkAllRead: () => _run(() async {
+        await _api.request('POST', '/notifications/read-all');
+        if (!mounted) return;
+        setState(() {
+          _unread = 0;
+          _alerts = [
+            for (final alert in _alerts) {...alert, 'read': true},
+          ];
+        });
+        await _loadInbox();
+      }),
+      onMarkRead: (item) {
+        if (item.read || _busy) return;
+        _run(() async {
+          await _api.request(
+            'PATCH',
+            '/notifications/${Uri.encodeComponent(item.id)}',
+          );
+          if (!mounted) return;
+          setState(
+            () => _alerts = [
+              for (final alert in _alerts)
+                if (alert['id'] == item.id) {...alert, 'read': true} else alert,
+            ],
+          );
+          await _loadInbox();
+        });
+      },
+      onLoadMore: () => _run(() => _loadInbox(more: true)),
     ),
-    if (_myAlerts.isEmpty)
-      _card(const Text('Ride and payment alerts will appear here.')),
-    for (final alert in _myAlerts)
-      _card(
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(
-            alert['read'] == true
-                ? Icons.notifications_outlined
-                : Icons.notifications_active,
-            color: _navy,
-          ),
-          title: Text(alert['message'] as String),
-          subtitle: Text(
-            DateFormat('MMM d · h:mm a')
-                .format(DateTime.parse(alert['createdAt'] as String).toLocal()),
-          ),
-          onTap: alert['read'] == true || _busy
-              ? null
-              : () => _run(() async {
-                  final id = alert['id'] as String;
-                  await _api.request(
-                    'PATCH',
-                    '/notifications/${Uri.encodeComponent(id)}',
-                  );
-                  if (!mounted) return;
-                  setState(
-                    () => _alerts = [
-                      for (final item in _alerts)
-                        if (item['id'] == id) {...item, 'read': true} else item,
-                    ],
-                  );
-                  await _loadInbox();
-                }),
-        ),
-      ),
-    if (_alertCursor != null)
-      TextButton(
-        onPressed: _busy ? null : () => _run(() => _loadInbox(more: true)),
-        child: const Text('Load older alerts'),
-      ),
   ];
 }

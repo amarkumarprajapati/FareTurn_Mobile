@@ -4,6 +4,7 @@ class AppConfig {
 
   static const String appName = 'FareTurn';
   static const String appTagline = 'Smart Bus Attendance & UPI Fee Management';
+  static const String websiteUrl = 'https://fareturn.online';
 
   /// Switch between mock repositories (true) and real remote APIs (false).
   static const bool useMockData = false;
