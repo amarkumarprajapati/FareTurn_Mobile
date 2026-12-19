@@ -11,7 +11,7 @@ class AppConfig {
   /// Configurable REST API base URL.
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://92.4.92.96/v1',
+    defaultValue: 'https://fareturn.online/v1',
   );
 
   /// Default proximity radius in metres for automatic attendance estimation.
