@@ -36,7 +36,7 @@ class _SupportScreenState extends State<SupportScreen> {
     'I paid. Why is it still pending?':
         'Open the same week and tap Refresh status. Verification checks both your payment and transfers to the volunteers. If you already paid, check the status before trying another payment.',
     'How do I change my receiving UPI ID?':
-        'On a ride where you’re the payer, open Payer and tap Edit next to Receiving UPI ID. The saved ID is reused on later rides.',
+        'On a ride where you’re the payer, open Payer → Payment setup to upload a UPI QR or edit the destination. The saved destination is reused on later rides.',
   };
 
   final _form = GlobalKey<FormState>();

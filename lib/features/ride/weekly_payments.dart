@@ -255,8 +255,8 @@ class _WeeklyPaymentsState extends State<WeeklyPayments>
             ),
             if (busy && rides.isEmpty)
               const RideLoading(label: 'Loading ride dates…')
-            else if (busy && !MediaQuery.disableAnimationsOf(context))
-              const LinearProgressIndicator(),
+            else if (busy)
+              const RideLoading(label: 'Checking payment status…', compact: true),
             if (message != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),

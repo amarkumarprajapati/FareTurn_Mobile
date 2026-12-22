@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/utils/validators.dart';
@@ -10,6 +12,7 @@ import 'group_chat_screen.dart';
 import 'group_invite_sheet.dart';
 import 'ride_history_view.dart';
 import 'ride_loading.dart';
+import 'ride_upi_payment.dart';
 import 'support_screen.dart';
 import 'weekly_payments.dart';
 
@@ -43,7 +46,6 @@ class _Ride {
   String get date => data['date'] as String;
   String? get payer => (data['payer'] as Json?)?['name'] as String?;
   String? get payerUpiId => (data['payer'] as Json?)?['upiId'] as String?;
-  String? get upiUrl => data['upiUrl'] as String?;
   bool get checkedIn => data['checkedIn'] == true;
   _Payment? get payment => _paymentStatus(data['paymentStatus']);
   Json? get totals => data['totals'] as Json?;
@@ -77,6 +79,7 @@ class RidePreviewScreen extends StatefulWidget {
 
 class _RidePreviewScreenState extends State<RidePreviewScreen>
     with WidgetsBindingObserver {
+  static const _upiChannel = MethodChannel('bus_connect/upi');
   ConnectApi get _api => widget.api;
   final _rides = <String, _Ride>{};
   List<Json> _groups = [];
@@ -384,15 +387,36 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     );
   }
 
-  Future<void> _setPayerUpiId() async {
+  Future<void> _setPayerUpiId({bool fromQr = false}) => _run(() async {
     final ride = _ride;
-    if (!_isPayer) return;
+    final rideId = ride.id;
+    if (!_isPayer || rideId == null) return;
     final form = GlobalKey<FormState>();
     var address = ride.payerUpiId ?? '';
+    if (fromQr) {
+      String? contents;
+      try {
+        contents = await _upiChannel.invokeMethod<String>('importQr');
+      } on PlatformException catch (error) {
+        throw ConnectError(error.message ?? 'Could not open the QR image.');
+      }
+      if (!mounted || contents == null || !_isPayer || _todayRide?.id != rideId) {
+        return;
+      }
+      final uri = Uri.tryParse(contents.trim());
+      final recipients = uri?.queryParametersAll['pa'];
+      if (uri?.scheme != 'upi' ||
+          uri?.host != 'pay' ||
+          recipients?.length != 1 ||
+          Validators.upiId(recipients?.single) != null) {
+        throw const ConnectError('Choose a UPI payment QR from your bank or UPI app.');
+      }
+      address = recipients!.single.trim();
+    }
     final selected = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Your receiving UPI ID'),
+        title: Text(fromQr ? 'Confirm payment QR' : 'Payment setup'),
         content: Form(
           key: form,
           autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -424,15 +448,15 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
         ],
       ),
     );
-    if (!mounted || selected == null || !_isPayer || _ride != ride) return;
-    await _run(
-      () => _mutateRide(
-        'PUT',
-        '/rides/${Uri.encodeComponent(ride.id!)}/payer/upi',
-        data: {'upiId': selected},
-      ),
+    if (!mounted || selected == null || !_isPayer || _todayRide?.id != rideId) {
+      return;
+    }
+    await _mutateRide(
+      'PUT',
+      '/rides/${Uri.encodeComponent(rideId)}/payer/upi',
+      data: {'upiId': selected},
     );
-  }
+  });
 
   Future<void> _openWeeklyPayments() async {
     await Navigator.of(context).push<void>(
@@ -445,6 +469,36 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     await _run(() async {
       await _loadToday();
       if (_tab == 2) await _loadHistory();
+    });
+  }
+
+  Future<void> _confirmRidePayment(String paymentId, String name) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirm payment'),
+        content: Text(
+          'Confirm only after you see ₹$_fare from $name in your account.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm received'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _run(() async {
+      await _api.request(
+        'POST',
+        '/payments/${Uri.encodeComponent(paymentId)}/confirm',
+      );
+      await _loadToday();
     });
   }
 
@@ -492,40 +546,132 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
   }
 
   Widget _drawer() => Drawer(
-    backgroundColor: _cardSurface,
+    width: (MediaQuery.sizeOf(context).width - 24).clamp(0.0, 320.0).toDouble(),
+    backgroundColor: const Color(0xFF101827),
+    surfaceTintColor: Colors.transparent,
+    clipBehavior: Clip.antiAlias,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
+      borderRadius: BorderRadius.horizontal(right: Radius.circular(28)),
     ),
-    child: Column(
-      children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF1B1910), Color(0xFF0E1525)],
-            ),
-            border: Border(bottom: BorderSide(color: _borderColor)),
-            borderRadius: BorderRadius.only(bottomRight: Radius.circular(24)),
-          ),
-          child: Row(
+    child: Builder(
+      builder: (drawerContext) {
+        void close() => Scaffold.of(drawerContext).closeDrawer();
+        void open(VoidCallback action) {
+          close();
+          action();
+        }
+
+        return SafeArea(
+          maintainBottomViewPadding: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: _cobalt, width: 2),
-                ),
-                child: const CircleAvatar(
-                  radius: 26,
-                  backgroundColor: Color(0xFF221E0E),
-                  foregroundColor: _skyAccent,
-                  child: Icon(Icons.person_outline_rounded, size: 28),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  children: [
+                    _drawerProfile(onClose: close),
+                    const SizedBox(height: 18),
+                    _drawerSection('Groups'),
+                    for (final group in _groups)
+                      _drawerTile(
+                        icon: Icons.groups_2_outlined,
+                        title: group['name'] as String,
+                        selected: group['id'] == _group?['id'],
+                        onTap: () => open(() => _run(() => _selectGroup(group))),
+                      ),
+                    _drawerTile(
+                      icon: Icons.add_circle_outline,
+                      title: 'Create group',
+                      onTap: () => open(_createGroup),
+                    ),
+                    _drawerTile(
+                      icon: Icons.login_outlined,
+                      title: 'Join group',
+                      onTap: () => open(_joinGroup),
+                    ),
+                    const SizedBox(height: 14),
+                    _drawerSection('Account'),
+                    _drawerTile(
+                      icon: Icons.person_outline,
+                      title: 'Update profile',
+                      onTap: () => open(_editProfileDialog),
+                    ),
+                    _drawerTile(
+                      icon: Icons.settings_outlined,
+                      title: 'App settings',
+                      onTap: () => open(_showAppSettings),
+                    ),
+                    _drawerTile(
+                      icon: Icons.help_outline,
+                      title: 'Help & feedback',
+                      onTap: () => open(() => SupportScreen.show(context, _api)),
+                    ),
+                    _drawerTile(
+                      icon: Icons.group_outlined,
+                      title: 'Group',
+                      onTap: () => open(() => _openTab(4)),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 14),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : () => open(() => _run(_api.logout)),
+                  icon: const Icon(Icons.logout_rounded, size: 19),
+                  label: const Text('Sign out'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFFA0A8),
+                    backgroundColor: const Color(0xFF2C202B),
+                    side: const BorderSide(color: Color(0xFF633744)),
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _drawerProfile({required VoidCallback onClose}) => ClipRRect(
+    borderRadius: BorderRadius.circular(20),
+    child: Stack(
+      children: [
+        Positioned.fill(
+          child: Image.asset(
+            'assets/icon/today_bus.png',
+            fit: BoxFit.cover,
+            alignment: Alignment.centerRight,
+            cacheWidth: 640,
+            excludeFromSemantics: true,
+          ),
+        ),
+        const Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Color(0xF4151F30), Color(0x99151F30)],
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 4, 14),
+          child: Row(
+            children: [
+              const CircleAvatar(
+                radius: 20,
+                backgroundColor: Color(0xFF342C1C),
+                foregroundColor: _skyAccent,
+                child: Icon(Icons.person_outline_rounded, size: 21),
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -540,172 +686,67 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _profilePhone ?? '',
-                      style: const TextStyle(
-                        color: _mutedText,
-                        fontSize: 13,
+                    if (_profilePhone case final phone?) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        phone,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFFCBD6E8), fontSize: 12),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            children: [
-              if (_groups.isNotEmpty) ...[
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(12, 4, 12, 6),
-                  child: Text(
-                    'GROUPS',
-                    style: TextStyle(
-                      color: Color(0xFF5D7292),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                ),
-                for (final group in _groups)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: ListTile(
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      tileColor: group['id'] == _group?['id']
-                          ? const Color(0xFF1F1C10)
-                          : null,
-                      leading: Icon(
-                        group['id'] == _group?['id']
-                            ? Icons.check_circle
-                            : Icons.group_outlined,
-                        color: group['id'] == _group?['id']
-                            ? _cobalt
-                            : _navy,
-                      ),
-                      title: Text(
-                        group['name'] as String,
-                        style: TextStyle(
-                          fontWeight: group['id'] == _group?['id']
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color: _navy,
-                        ),
-                      ),
-                      onTap: () {
-                        Navigator.pop(context);
-                        _run(() => _selectGroup(group));
-                      },
-                    ),
-                  ),
-              ],
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                leading: const Icon(Icons.add_circle_outline, color: _navy),
-                title: const Text('Create group'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _createGroup();
-                },
-              ),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                leading: const Icon(Icons.login_outlined, color: _navy),
-                title: const Text('Join group'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _joinGroup();
-                },
-              ),
-              const Divider(height: 24),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(12, 0, 12, 6),
-                child: Text(
-                  'ACCOUNT',
-                  style: TextStyle(
-                    color: _mutedText,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
-                  ),
-                ),
-              ),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                leading: const Icon(Icons.person_outline, color: _navy),
-                title: const Text('Update profile'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _editProfileDialog();
-                },
-              ),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                leading: const Icon(Icons.settings_outlined, color: _navy),
-                title: const Text('App settings'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showAppSettings();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.help_outline, color: _navy),
-                title: const Text('Help & feedback'),
-                onTap: () {
-                  Navigator.pop(context);
-                  SupportScreen.show(context, _api);
-                },
-              ),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                leading: const Icon(Icons.group_outlined, color: _navy),
-                title: const Text('Group'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openTab(4);
-                },
+              IconButton(
+                tooltip: 'Close menu',
+                onPressed: onClose,
+                icon: const Icon(Icons.close_rounded, size: 20),
+                color: _navy,
               ),
             ],
-          ),
-        ),
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-          child: ListTile(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            leading: const Icon(Icons.logout, color: Color(0xFFBA303B)),
-            title: const Text(
-              'Sign out',
-              style: TextStyle(
-                color: Color(0xFFBA303B),
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              _run(_api.logout);
-            },
           ),
         ),
       ],
+    ),
+  );
+
+  Widget _drawerSection(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+    child: Text(
+      title,
+      style: const TextStyle(
+        color: _mutedText,
+        fontWeight: FontWeight.w700,
+        fontSize: 12,
+      ),
+    ),
+  );
+
+  Widget _drawerTile({
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+    bool selected = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: ListTile(
+      minTileHeight: 48,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      horizontalTitleGap: 12,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      tileColor: const Color(0xFF151F31),
+      selectedTileColor: const Color(0xFF30291A),
+      selected: selected,
+      selectedColor: _skyAccent,
+      iconColor: const Color(0xFFB6C5E0),
+      textColor: _navy,
+      leading: Icon(icon, size: 19),
+      trailing: selected
+          ? const Icon(Icons.check_rounded, size: 17)
+          : const Icon(Icons.chevron_right_rounded, size: 18),
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      onTap: onTap,
     ),
   );
 
@@ -877,6 +918,18 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
             )
           : Stack(
               children: [
+                if (activeTab == 0)
+                  const Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0xFF121C2E), Color(0xFF070B14)],
+                        ),
+                      ),
+                    ),
+                  ),
                 Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 600),
@@ -925,12 +978,17 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                     ),
                   ),
                 ),
-                if (_busy && !MediaQuery.disableAnimationsOf(context))
+                if (_busy)
                   const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: LinearProgressIndicator(minHeight: 2.5),
+                    bottom: 12,
+                    right: 16,
+                    left: 16,
+                    child: IgnorePointer(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: RideLoading(label: 'Updating ride…', compact: true),
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -1241,6 +1299,16 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
             ],
           ),
         ),
+        _featurePreview(
+          image: 'assets/icon/feature_map.png',
+          title: 'Live map',
+          description: 'See locations shared by your group on the map.',
+        ),
+        _featurePreview(
+          image: 'assets/icon/feature_chat.png',
+          title: 'Group chat',
+          description: 'Message your group and coordinate your next ride.',
+        ),
       ];
     }
     return [
@@ -1469,6 +1537,39 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     ];
   }
 
+  Widget _featurePreview({
+    required String image,
+    required String title,
+    required String description,
+  }) => _card(
+    Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.asset(
+            image,
+            width: 80,
+            height: 80,
+            cacheWidth: 320,
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(description, style: const TextStyle(color: _mutedText)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   String _memberName(_Ride ride, String id) => id == _rider
       ? _profileName
       : ride.member(id)?['name'] as String? ?? 'Rider';
@@ -1491,273 +1592,196 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     ),
   );
 
-  Widget _payerBanner() {
+
+  Widget _illustratedCard(
+    String asset,
+    Widget child, {
+    bool compactArtwork = false,
+  }) {
+    final artwork = Image.asset(
+      asset,
+      fit: BoxFit.cover,
+      alignment: Alignment.centerRight,
+      cacheWidth: 960,
+      excludeFromSemantics: true,
+    );
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: const Color(0xFF121C31),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFF2B3854)),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: compactArtwork
+                ? Align(
+                    alignment: Alignment.centerRight,
+                    child: AspectRatio(
+                      aspectRatio: 1.5,
+                      child: ShaderMask(
+                        blendMode: BlendMode.dstIn,
+                        shaderCallback: (bounds) => const LinearGradient(
+                          colors: [Colors.transparent, Colors.white],
+                          stops: [0, 0.68],
+                        ).createShader(bounds),
+                        child: artwork,
+                      ),
+                    ),
+                  )
+                : artwork,
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomLeft,
+                  end: Alignment.topRight,
+                  colors: [Color(0xFC101827), Color(0xDE101827), Color(0x33101827)],
+                  stops: [0, 0.55, 1],
+                ),
+              ),
+            ),
+          ),
+          Padding(padding: const EdgeInsets.all(18), child: child),
+        ],
+      ),
+    );
+  }
+
+  Widget _todayHero() {
     final payer = _ride.payer;
-    return _card(
+    return _illustratedCard(
+      'assets/icon/today_bus.png',
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             DateFormat('EEEE, MMM d').format(DateTime.parse(_today)),
-            style: const TextStyle(color: _skyAccent, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              color: _skyAccent,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 18),
           Text(
-            payer == null
-                ? 'Who’s paying today?'
-                : _isPayer
-                ? 'You’re paying for everyone'
-                : '$payer is paying for everyone',
+            _groupName ?? 'FareTurn',
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 22,
+              fontSize: 30,
               fontWeight: FontWeight.w800,
+              height: 1.1,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             _isPayer
-                ? '₹${_ride.collected} collected of ₹${_ride.expected}'
+                ? 'You’re paying for everyone'
                 : payer == null
-                ? 'One person covers the ride. Each other rider owes ₹20.'
-                : 'Pay $payer ₹20 after checking in.',
-            style: const TextStyle(color: _mutedText),
-          ),
-          if (_isPayer) ...[
-            const SizedBox(height: 14),
-            LinearProgressIndicator(
-              value: _ride.expected == 0 ? 0 : _ride.collected / _ride.expected,
-              color: _cobalt,
-              backgroundColor: const Color(0xFF282E3F),
-              borderRadius: BorderRadius.circular(10),
+                ? 'Who’s paying today?'
+                : '$payer is paying for everyone',
+            style: const TextStyle(
+              color: Color(0xFFF0F4FC),
+              fontWeight: FontWeight.w600,
             ),
+          ),
+          if (payer == null) ...[
+            const SizedBox(height: 5),
+            const Text('₹$_fare per rider', style: TextStyle(color: _mutedText)),
           ],
         ],
       ),
-      color: const Color(0xFF141824),
     );
   }
+
+  Widget _todayCheckIn(_Payment? status) => _illustratedCard(
+    'assets/icon/today_checkin.png',
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_ride.checkedIn)
+          Row(
+            children: [
+              const CircleAvatar(
+                radius: 19,
+                backgroundColor: Color(0xFF17372F),
+                foregroundColor: Color(0xFF6CE3A8),
+                child: Icon(Icons.check_rounded, size: 21),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Text(
+                  _isPayer ? 'Checked in · Payer' : 'Checked in today',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (!_isPayer && (status == null || status == _Payment.pending))
+                TextButton(
+                  onPressed: _busy ? null : () => _checkIn(false),
+                  child: const Text('Undo check-in'),
+                ),
+            ],
+          )
+        else
+          FilledButton.icon(
+            onPressed: _busy ? null : () => _checkIn(true),
+            icon: const Icon(Icons.directions_bus_outlined),
+            label: const Text('Mark I’m riding'),
+          ),
+        if (_ride.payer == null) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _claim,
+            icon: const Icon(Icons.payments_outlined),
+            label: const Text('I’m paying today'),
+          ),
+        ],
+      ],
+    ),
+    compactArtwork: true,
+  );
 
   List<Widget> _todayCards() {
     final status = _ride.payment;
     return [
-      _payerBanner(),
+      _todayHero(),
+      _todayCheckIn(status),
+      if (_isPayer) _payerPaymentSetup(),
       if (_isPayer) _attendanceCard(),
-      _card(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _heading('Your ride status'),
-            if (_ride.checkedIn)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF102A1E),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF1D4B34)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.check_circle, color: Color(0xFF4ADE80)),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _isPayer
-                            ? 'Checked in · You’re the payer'
-                            : 'Checked in for today',
-                        style: const TextStyle(
-                          color: Color(0xFF4ADE80),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _cobalt,
-                  foregroundColor: _darkInk,
-                ),
-                onPressed: _busy ? null : () => _checkIn(true),
-                icon: const Icon(Icons.directions_bus_outlined),
-                label: const Text('Mark I’m riding'),
-              ),
-            const SizedBox(height: 8),
-            if (_ride.payer == null)
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _claim,
-                icon: const Icon(Icons.payments_outlined),
-                label: const Text('I’m paying today'),
-              )
-            else if (!_isPayer &&
-                (status == _Payment.pending || status == _Payment.checkout))
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _cobalt,
-                  foregroundColor: _darkInk,
-                ),
-                onPressed: _busy ? null : _openWeeklyPayments,
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('Pay for the week'),
-              )
-            else if (!_isPayer && status != null)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: status == _Payment.paid
-                      ? const Color(0xFF102A1E)
-                      : const Color(0xFF231F10),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: status == _Payment.paid
-                        ? const Color(0xFF1D4B34)
-                        : const Color(0xFF4A3F15),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      status == _Payment.paid
-                          ? Icons.check_circle
-                          : Icons.schedule,
-                      color: status == _Payment.paid
-                          ? const Color(0xFF4ADE80)
-                          : _skyAccent,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _statusLabel(status),
-                        style: TextStyle(
-                          color: status == _Payment.paid
-                              ? const Color(0xFF4ADE80)
-                              : _skyAccent,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (_ride.checkedIn &&
-                !_isPayer &&
-                (status == null || status == _Payment.pending))
-              TextButton(
-                onPressed: _busy ? null : () => _checkIn(false),
-                child: const Text('Undo check-in'),
-              ),
-          ],
-        ),
-      ),
-      if (_isPayer) _rideTotals(),
-      if (!_isPayer)
-        _card(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Ride details',
-                style: TextStyle(
-                  color: _navy,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _detailTile(
-                      Icons.group_outlined,
-                      'Group',
-                      _groupName ?? 'FareTurn',
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _detailTile(
-                      Icons.person_outline,
-                      'Today’s payer',
-                      _ride.payer ?? 'Not assigned',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _detailTile(
-                      Icons.currency_rupee,
-                      'Daily fare',
-                      '₹$_fare / rider',
-                    ),
-                  ),
-                  if (_ride.payerUpiId != null &&
-                      _ride.payerUpiId!.isNotEmpty) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _detailTile(
-                        Icons.account_balance_wallet_outlined,
-                        'Payer UPI',
-                        _ride.payerUpiId!,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
+      if (!_isPayer && status != null && _ride.id != null)
+        _illustratedCard(
+          'assets/icon/today_fare.png',
+          RideUpiPayment(
+            key: ValueKey((_rider, _ride.id)),
+            api: _api,
+            ride: _ride.data,
+            onRefresh: _loadToday,
+            openWeeklyPayments: _openWeeklyPayments,
           ),
+        ),
+      if (_isPayer) _rideTotals(),
+      if (_isPayer)
+        _illustratedCard(
+          'assets/icon/today_payer.png',
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.payments_outlined, color: _cobalt),
+            title: const Text('Track payments'),
+            subtitle: Text(
+              _ride.payerUpiId == null
+                  ? 'Upload your UPI QR so riders can pay.'
+                  : '${_ride.collected ~/ _fare} of ${_ride.riders.length - 1} riders paid',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy ? null : () => _openTab(1),
+          ),
+          compactArtwork: true,
         ),
     ];
   }
-
-  Widget _detailTile(IconData icon, String label, String value) => Container(
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: const Color(0xFF131C30),
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: _borderColor),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 16, color: _skyAccent),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: const TextStyle(
-                color: _mutedText,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: _navy,
-            fontSize: 15,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-      ],
-    ),
-  );
 
   Widget _detailRow(IconData icon, String label, String value) => Row(
     children: [
@@ -1778,7 +1802,8 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     const green = Color(0xFF4ADE80);
     final riders = _ride.riders.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
-    return _card(
+    return _illustratedCard(
+      'assets/icon/today_checkin.png',
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1891,7 +1916,8 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
 
   Widget _rideTotals() {
     final ride = _ride;
-    return _card(
+    return _illustratedCard(
+      'assets/icon/today_payer.png',
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1933,43 +1959,38 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
     ],
   );
   String _statusLabel(_Payment payment) => switch (payment) {
-    _Payment.pending => '₹20 pending',
+    _Payment.pending => 'Unpaid · ₹20 due',
     _Payment.checkout => 'Checkout in progress',
     _Payment.reported => 'Awaiting confirmation',
     _Payment.paid => 'Paid · ₹20',
   };
 
   List<Widget> _payerCards() => [
-    _payerBanner(),
+    _todayHero(),
     if (_isPayer) _rideTotals(),
-    if (_isPayer)
-      _card(
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Receiving UPI ID'),
-          subtitle: Text(
-            _ride.payerUpiId ?? 'Add your UPI ID so riders can pay you.',
-          ),
-          trailing: TextButton(
-            onPressed: _setPayerUpiId,
-            child: Text(_ride.payerUpiId == null ? 'Add' : 'Edit'),
-          ),
-        ),
-      ),
+    if (_isPayer) _payerPaymentSetup(),
     _heading('Track payments'),
     if (_ride.payer == null)
-      _card(
+      _illustratedCard(
+        'assets/icon/today_payer.png',
         FilledButton(onPressed: _claim, child: const Text('I’m paying today')),
       )
     else if (!_isPayer)
-      _card(Text('${_ride.payer} can confirm payments for this ride.'))
+      _illustratedCard(
+        'assets/icon/today_payer.png',
+        Text('${_ride.payer} can confirm payments for this ride.'),
+      )
     else if (_ride.riders.length == 1)
-      _card(const Text('Payments will appear as friends check in.')),
+      _illustratedCard(
+        'assets/icon/today_payer.png',
+        const Text('Payments will appear as friends check in.'),
+      ),
     if (_isPayer)
       for (final entry in _ride.riders.entries.where(
         (entry) => entry.key != _rider,
       ))
-        _card(
+        _illustratedCard(
+          'assets/icon/today_payer.png',
           Row(
             children: [
               Expanded(
@@ -1989,21 +2010,74 @@ class _RidePreviewScreenState extends State<RidePreviewScreen>
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    if ((_ride.member(entry.key)?['payment']
+                            as Json?)?['upiTransactionReference']
+                        case final String reference
+                        when entry.value == _Payment.reported &&
+                            reference.isNotEmpty)
+                      Text('UPI reference $reference'),
                   ],
                 ),
               ),
-              Icon(
-                entry.value == _Payment.paid
-                    ? Icons.check_circle
-                    : Icons.schedule,
-                color: entry.value == _Payment.paid
-                    ? const Color(0xFF107447)
-                    : _cobalt,
-              ),
+              if (_ride.member(entry.key)?['payment']
+                  case {'id': final String paymentId}
+                  when entry.value == _Payment.reported)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _confirmRidePayment(
+                          paymentId,
+                          _memberName(_ride, entry.key),
+                        ),
+                  child: const Text('Confirm'),
+                )
+              else
+                Icon(
+                  entry.value == _Payment.paid
+                      ? Icons.check_circle
+                      : Icons.schedule,
+                  color: entry.value == _Payment.paid
+                      ? const Color(0xFF107447)
+                      : _cobalt,
+                ),
             ],
           ),
+          compactArtwork: true,
         ),
   ];
+
+  Widget _payerPaymentSetup() => _illustratedCard(
+    'assets/icon/today_fare.png',
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _heading('Payment setup'),
+        Text(
+          _ride.payerUpiId == null
+              ? 'Upload your UPI QR so riders can pay you.'
+              : 'Your UPI QR is ready for riders.',
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+              FilledButton.icon(
+                onPressed: _busy ? null : () => _setPayerUpiId(fromQr: true),
+                icon: const Icon(Icons.upload),
+                label: const Text('Upload QR'),
+              ),
+            TextButton(
+              onPressed: _busy ? null : () => _setPayerUpiId(),
+              child: Text(
+                _ride.payerUpiId == null ? 'Set up manually' : 'Edit destination',
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Future<void> _selectHistoryDate(List<String> days) async {
     final today = DateTime.parse(_today);
