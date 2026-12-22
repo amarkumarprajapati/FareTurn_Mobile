@@ -32,7 +32,7 @@ exit /b 0
 :ready
 echo Running Bus Connect on %DEVICE%
 set "ANDROID_HOME=%USERPROFILE%\BusDev\android"
-set "API_BASE_URL=https://92.4.92.96/v1"
+set "API_BASE_URL=https://fareturn.online/v1"
 if /i "%~1"=="local" set "API_BASE_URL=http://10.0.2.2:8080/v1"
 call flutter run -d %DEVICE% --dart-define=API_BASE_URL=%API_BASE_URL%
 exit /b %errorlevel%
